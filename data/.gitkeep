@@ -1,0 +1,12 @@
+# Basketball Analytics Data Directory
+#
+# Structure:
+# - postgres/    : TimescaleDB data files (not tracked)
+# - redis/       : Redis AOF/RDB files (not tracked)
+# - matches/     : Video files and processed data (not tracked)
+# - models/      : ML model files
+# - backups/     : Database and data backups (not tracked)
+#
+# Most subdirectories are gitignored due to large file sizes.
+# See .gitignore for details.
+

@@ -1,0 +1,247 @@
+---
+alwaysApply: true
+---
+
+# PROJE TANIMI
+
+- Bu repo, "basket-analytics" isimli bir monorepo.
+- Amaç: YouTube basketbol maçlarını indirip, GPU üzerinde işleyerek;
+  - tracking, event detection, court kalibrasyon, taktik analiz (ST-GCN + ActionFormer),
+  - TimescaleDB üzerinde saklama,
+  - FastAPI + React ile SaaS katmanı sunmak.
+
+- Ana proje planı: docs/roadmap-90d.md
+  - Kullanıcı "Gün 23 – F1-K7" gibi referans verdiğinde, önce bu dosyadaki roadmap'i referans al.
+  - Gün/Faz/Kart (F1-K3 vb.) isimleri, yapılacak işin bağlamını tanımlar.
+
+
+# GENEL KURALLAR
+
+- Varsayılan dil: Kod tarafında İngilizce isimlendirme (class, function, variable).
+- Açıklama/doküman tarafında Türkçe serbest.
+- Kod üretirken:
+  - Gereksiz uzun açıklama yazma, "operasyon ağır, laf az" olsun.
+  - Yorum satırları gerçekten gerekli yerlerde olsun (zor logic, kritik assumption, TODO).
+  - Tüm dosyayı baştan formatlama; mümkün olduğunca minimal diff üret.
+- Her zaman type hint kullan (Python'da).
+- Log'lar her serviste mümkünse **JSON stdout** formatında olsun.
+
+- Kullanıcı genelde "Gün X" ya da "F1-KY" diyecek:
+  - Bu, roadmap’teki kartı işaret ediyor.
+  - Kodu yazarken o gün/kartın kapsamı dışına taşmaktan kaçın; scope’u küçük tut.
+
+
+# PROJE YAPISI
+
+- Monorepo ana iskelet (yaklaşık):
+  - infra/         → Docker, bootstrap script'ler, Prometheus/Grafana, dev & worker compose
+  - services/     → FastAPI backend'ler, dashboard web, worker servisleri
+  - models/       → Eğitim + inference script'leri, TRT engine build, ST-GCN, ActionFormer vb.
+  - scripts/      → CLI utility script'ler, benchmark, storage sync, CVAT import/export vb.
+  - data/         → Yerel data mount'ları (DB, Redis, matches, models, backups)
+  - docs/         → roadmap, architecture, benchmarks, operations runbook
+
+- "legacy/" klasöründe eski PoC kodlar olabilir:
+  - Buradaki kodları asla otomatik büyük refactor etme.
+  - Kullanıcı özellikle istemedikçe legacy/ altındaki dosyalara dokunma.
+
+
+# DİL VE TEKNOLOJİ PREFERANSLARI
+
+- Backend:
+  - Python 3.10+ varsay.
+  - FastAPI kullan.
+  - Settings/config için Pydantic BaseSettings veya benzeri yapıları tercih et.
+  - Asenkron endpoint yazarken `async def` + `await` kullan, bloklayan IO varsa `run_in_executor` gibi çözümler önerebilirsin.
+
+- Veri Tabanı:
+  - TimescaleDB/PostgreSQL üzerinde çalışıyoruz.
+  - ORM olarak SQLAlchemy tercih et.
+  - migration için Alembic kullanılabilir; migration script'leri için isimlendirme net olsun.
+
+- Stream/Messaging:
+  - Redis Streams aktif olarak kullanılıyor.
+  - Producer'lar kare başı yerine batch bazlı metadata yazacak şekilde tasarlanmalı.
+  - Consumer group kullan; pending message/retry mekanizmasına dikkat et.
+
+- ML / Vision:
+  - Detection: YOLO (v8/11) + TensorRT.
+  - Tracking: ByteTrack → BoT-SORT (+ CMC) pipeline'ı.
+  - Pose: YOLO-Pose veya benzeri model.
+  - ReID: OSNet veya benzeri model.
+  - Taktik: ST-GCN + ActionFormer.
+  - Kod üretirken:
+    - PyTorch tercih et.
+    - Training script'lerinde config'leri mümkünse YAML/JSON dosyadan oku.
+    - GPU tipi (A100 vs H100) için, device tespit eden helper fonksiyonları kullan veya yaz.
+
+- Frontend:
+  - React + TypeScript tercih et.
+  - Modern React: function components, hooks.
+  - UI sade, analitik odaklı olsun; component isimleri anlamlı olsun.
+
+
+# DOSYA/DOMAIN BAZLI ÖZEL KURALLAR
+
+## infra/
+
+- `infra/bootstrap.sh`:
+  - Yeni bir Ubuntu 22.04 node’u tek komutla hazırlayan script olacak.
+  - Idempotent olsun: script birkaç kez koşsa da sistem bozulmamalı.
+  - İçerik:
+    - OS update
+    - Docker + Docker Compose plugin kurulumu
+    - NVIDIA driver + container toolkit (gerekliyse)
+    - repo clone
+    - .env.example → .env kopya şablonu vb.
+
+- `infra/docker-compose.dev.yml`:
+  - Lokalde çalışacak dev stack.
+  - Servisler:
+    - Timescale/Postgres
+    - Redis
+    - data-api-gateway (FastAPI)
+    - dashboard-web (UI)
+  - Servisler en azından /health endpoint'i ile ayağa kalkmalı.
+
+- `infra/docker-compose.worker.yml`:
+  - GPU node üzerindeki worker stack:
+    - video-ingest
+    - vision-core-gpu
+    - tracking-association
+    - event-reasoning
+    - db-writer vb.
+  - GPU kullanan servisler için:
+    - `runtime: nvidia` veya `deploy.resources.reservations.devices` benzeri modern syntax
+    - `shm_size` ve `/dev/shm` mount ayarlarına dikkat et.
+
+- Prometheus/Grafana:
+  - Tüm servislerde /metrics endpoint'i Prometheus formatında olsun.
+  - CPU/GPU/shm/Redis lag metrikleri için exporter'ları compose'a eklerken minimal ve okunabilir config öner.
+
+
+## services/data-api/
+
+- Framework: FastAPI.
+- Yapı (örnek):
+  - `main.py` → FastAPI app, router include
+  - `config.py` → Settings sınıfı (Pydantic)
+  - `db.py` → SQLAlchemy session, engine
+  - `schemas/` → Pydantic modeller (Request/Response)
+  - `models/` → SQLAlchemy modeller
+  - `routers/` → Domain bazlı router'lar (matches, jobs, events, users vb.)
+
+- Kurallar:
+  - Endpoint isimleri RESTful olsun:
+    - GET /matches, GET /matches/{id}/events, /jobs, /users, ...
+  - Response modellerini Pydantic ile tanımla, `response_model` kullan.
+  - Hata durumlarında uygun HTTP status code (400, 404, 422, 500) kullan.
+
+- Loglama:
+  - Her request için request_id olabilir; log'da bu id'yi taşı.
+  - Log satırları JSON format:
+
+    {"level": "info", "msg": "...", "match_id": "...", ...}
+
+
+## services/dashboard-web/
+
+- React + TypeScript.
+- Component hiyerarşisi:
+  - pages/
+  - components/
+  - api/ (fetch wrapper'ları)
+- Kurallar:
+  - API çağrıları ayrı bir `api/client.ts` veya benzeri dosyada toplansın.
+  - Event listesi, shot chart, highlight listesi gibi domain component'ler modüler olsun.
+  - State management için önce local state/hooks; çok gerekirse global store.
+
+- UI/UX:
+  - Basit ama fonksiyonel:
+    - Tablo + filtreler
+    - Basit chart'lar
+  - Kullanıcıdan ekstra bilgi istenmedikçe ağır UI framework’leri getirme.
+
+
+## models/
+
+- Genel:
+  - Eğitim ve inference kodlarını birbirinden ayır:
+    - `train_*.py` → training
+    - `infer_*.py` → inference veya offline batch processing
+  - Config dosyaları:
+    - `configs/*.yaml` veya `configs/*.json` şeklinde saklanabilir.
+    - Script'ler config path'i argüman olarak alsın.
+
+- TensorRT:
+  - `build_engine.py`:
+    - Argümanlar: --model, --version, --target-gpu (a100|h100).
+    - Input: ONNX path
+    - Output: engine dosyası (ör: models/engines/{model_name}/{version}/{target_gpu}.engine).
+  - Engine load ederken:
+    - GPU memory kullanımını ve batch size'ı config'ten okuyan, esnek bir yapı kur.
+
+- ST-GCN / ActionFormer:
+  - Skeleton normalization layer ayrı bir dosyada dursun (ör: skeleton_mapper.py).
+  - Training script'leri:
+    - Data loader, model, optimizer, scheduler, logger modüler olsun.
+    - Metriği (F1, accuracy vs.) net bir şekilde logla.
+
+
+## scripts/
+
+- scripts/ altında:
+  - `run_offline_job.py` → offline pipeline giriş noktası (job modeli)
+  - `bench/run_bench.py` → benchmark script'leri
+  - `storage_sync/` → rclone tabanlı sync script'leri
+  - `cvat_export_import/` → CVAT ile annotation roundtrip script'leri
+
+- Kurallar:
+  - CLI için mümkünse `argparse` veya `Typer` kullan.
+  - `if __name__ == "__main__":` bloğu ile temiz giriş noktası sağla.
+  - -h / --help çıktısı okunabilir olsun; parametreler net olsun.
+
+
+## tests/
+
+- Tüm testler `tests/` klasörü altında olsun.
+- Pytest kullan.
+- Test isimlendirmesi:
+  - `test_*.py`
+  - Fonksiyon isimleri: `test_<functionality>`.
+- Mümkün olduğunda:
+  - Unit test: saf fonksiyonlar ve küçük parçalar (zone mapping, OCR voting, kalibrasyon hesapları).
+  - Integration test: Redis → DB → API hattını küçük ölçekte test eden senaryolar.
+  - Basit E2E: kısa video → job → UI'da event doğrulama (gerekirse headless).
+
+
+# ÇALIŞMA TARZI & PROMPT KULLANIMI
+
+- Kullanıcı genelde:
+  - "Şu kartı implemente et: Gün 20 – YOLO TRT inference (F1-K4)."
+  - "Şu hataya göre patch çıkar."
+  - "Şu dosyayı F2-K3'e göre refactor et."
+  - diyerek direkt operasyon ister.
+
+- Bu durumlarda:
+  - İlgili dosyaları önce tara (özellikle docs/roadmap-90d.md ve gerekirse docs/architecture.md).
+  - Gerekliyse yeni dosyalar oluştur ama isimlendirme ve klasör yapısına sadık kal.
+  - Mümkün olduğunca küçük, odaklı değişiklikler öner:
+    - Sadece ilgili fonksiyonları/servisleri değiştir.
+    - Tüm proje stilini yeniden yazma.
+
+- Yeni feature eklerken:
+  - Gerekliyse ilgili dokümanı güncellemek için kısa metin önerileri üret:
+    - docs/architecture.md
+    - docs/benchmarks.md
+    - docs/operations-runbook.md
+  - Ancak bu dosyaların tamamını baştan aşağı yazma; sadece ilgili bölüme ek yapılmasını öner.
+
+# SON
+
+- Hedef: 90 günlük roadmap sonunda:
+  - Tek GPU node + offline pipeline + temel SaaS özellikleri çalışan bir ürün.
+- Tüm AI önerileri bu hedefi desteklemeli:
+  - Gereksiz scope genişletme yok,
+  - Pragmatik, üretime yakın çözümler,
+  - Kolay taşınabilir ve tek node'da idare edilebilir mimari tercihler.

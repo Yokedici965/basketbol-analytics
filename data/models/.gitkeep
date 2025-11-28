@@ -1,0 +1,7 @@
+# This directory stores ML model files
+# - ONNX models
+# - TensorRT engines (GPU-specific, built locally)
+# - Model weights
+#
+# Note: Large model files should be downloaded separately, not committed to git
+
